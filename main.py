@@ -16,7 +16,11 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)-8s - 
 
 # 加密盐及其它默认值
 KEY = "3c5c8717f3daf09iop3423zafeqoi"
-COOKIE_DATA = {"rq": "%2Fweb%2Fbook%2Fread"}
+COOKIE_DATA_VARIANTS = [
+    {"rq": "%2Fweb%2Fbook%2Fread", "ql": True},
+    {"rq": "%2Fweb%2Fbook%2Fread", "ql": False},
+    {"rq": "%2Fweb%2Fbook%2Fread"},
+]
 READ_URL = "https://weread.qq.com/web/book/read"
 RENEW_URL = "https://weread.qq.com/web/login/renewal"
 FIX_SYNCKEY_URL = "https://weread.qq.com/web/book/chapterInfos"
@@ -55,48 +59,45 @@ def cal_hash(input_string):
 #             return cookie.split('=')[-1][:8]
 #     return None
 def get_wr_skey():
-    """刷新cookie密钥"""
-    # 1. 复制一份干净的 headers，专门用来续期
-    clean_headers = headers.copy()
-    
-    # 2. 剔除那些和“阅读接口”深度绑定的专属加密头
-    keys_to_remove = ['x-wrpa-0', 'x-wrpa', 'baggage', 'sentry-trace', 'Content-Length']
-    for k in keys_to_remove:
-        clean_headers.pop(k, None)
-        # 兼容部分脚本将 header 键名转为小写的情况
-        clean_headers.pop(k.lower(), None) 
-
-    # 3. 使用干净的头部发起续期请求
-    response = requests.post(RENEW_URL, headers=clean_headers, cookies=cookies,
-                             data=json.dumps(COOKIE_DATA, separators=(',', ':')))
-    
-    print(f"📡 续期接口状态码: {response.status_code}")
-    print(f"📄 续期接口返回内容: {response.text}")
-    
-    for cookie in response.headers.get('Set-Cookie', '').split(';'):
-        if "wr_skey" in cookie:
-            return cookie.split('=')[-1][:8]
+    """刷新cookie密钥。续期需 ql:true，否则接口返回 -2013 鉴权失败。"""
+    for cookie_data in COOKIE_DATA_VARIANTS:
+        try:
+            response = requests.post(
+                RENEW_URL,
+                headers=headers,
+                cookies=cookies,
+                data=json.dumps(cookie_data, separators=(',', ':')),
+                timeout=(10, 30),
+            )
+        except requests.RequestException as exc:
+            logging.warning("续期请求失败：%s", exc)
+            continue
+        if 'wr_skey' in response.cookies:
+            return response.cookies['wr_skey'][:8]
     return None
 
 def fix_no_synckey():
     requests.post(FIX_SYNCKEY_URL, headers=headers, cookies=cookies,
                              data=json.dumps({"bookIds":["3300060341"]}, separators=(',', ':')))
 
-def refresh_cookie():
+def refresh_cookie(strict=True):
     logging.info(f"🍪 刷新cookie")
-    print(f"当前解析出的 Cookie 是: {cookies}")
     new_skey = get_wr_skey()
     if new_skey:
         cookies['wr_skey'] = new_skey
         logging.info(f"✅ 密钥刷新成功，新密钥：{new_skey}")
         logging.info(f"🔄 重新本次阅读。")
-    else:
-        ERROR_CODE = "❌ 无法获取新密钥或者WXREAD_CURL_BASH配置有误，终止运行。"
+        return True
+    ERROR_CODE = "❌ 无法获取新密钥或者WXREAD_CURL_BASH配置有误，终止运行。"
+    if strict:
         logging.error(ERROR_CODE)
         push(ERROR_CODE, PUSH_METHOD)
         raise Exception(ERROR_CODE)
+    logging.warning("启动时未获取到新密钥，保留现有 cookie 继续尝试阅读。")
+    return False
 
-refresh_cookie()
+# 续期失败不等于当前登录已失效；启动时失败也继续尝试用现有 cookie 阅读。
+refresh_cookie(strict=False)
 index = 1
 lastTime = int(time.time()) - 30
 logging.info(f"⏱️ 一共需要阅读 {READ_NUM} 次...")
