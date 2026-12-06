@@ -62,5 +62,22 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       actions: write
+      contents: write
     steps:
       - uses: liskin/gh-workflow-keepalive@v1.2.1
+
+      # 定时运行本身不算“仓库活动”；每天提交一个时间戳，重置 GitHub 的 60 天不活跃计时
+      - uses: actions/checkout@v4
+      - name: 提交保活时间戳
+        run: |
+          mkdir -p .keepalive
+          date -u +"%Y-%m-%dT%H:%M:%SZ" > .keepalive/last_run
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .keepalive/last_run
+          if git diff --cached --quiet; then
+            echo "无变化，跳过提交"
+          else
+            git commit -m "chore: keepalive $(date -u +%Y-%m-%d)"
+            git push
+          fi
